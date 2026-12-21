@@ -200,6 +200,13 @@ const SPOTS = {
 const ORDER = ['door','shelf','winch','fuse'];
 let hover = null;
 
+function useWinch(sel){
+  if(!S.crankOn){
+    if(sel === 'crank'){ S.crankOn = true; say('The crank handle slots onto the winch shaft. It fits perfectly. Click the winch again to wind it.'); }
+    else say('The winch drum is bare — its crank handle is missing. The bucket is down in the dark of the well.');
+  } else if(!S.bucketUp){ S.bucketUp = true; say('You wind and wind. The rope creaks… and up comes the well bucket, something bright inside it.'); blip(660,.15); }
+  else say('The bucket hangs at the top, swaying gently.');
+}
 function act(id){
   if(S.won) return;
   if(id.startsWith('pad') && id.length===4 && /\d/.test(id[3])){
@@ -239,15 +246,12 @@ function act(id){
       break;
     case 'padX': S.code=''; say('Keypad cleared.'); break;
     case 'winch':
-      if(!S.crankOn){
-        if(sel === 'crank'){ S.crankOn = true; say('The crank handle slots onto the winch shaft. It fits perfectly. Click the winch again to wind it.'); }
-        else say('The winch drum is bare — its crank handle is missing.');
-      } else if(!S.bucketUp){ S.bucketUp = true; say('You wind and wind. The rope creaks… and up comes the well bucket, something bright inside it.'); blip(660,.15); }
-      else say('The bucket hangs at the top, swaying gently.');
+      useWinch(sel);
       break;
     case 'bucket':
-      if(S.bucketUp && !has('doorKey')){ give('doorKey'); say('You lift out a heavy iron key. The door key, surely.'); blip(880,.15); }
-      else say(S.bucketUp ? 'The bucket is empty now.' : 'The bucket is down in the dark of the well.');
+      if(!S.bucketUp){ useWinch(sel); }
+      else if(!has('doorKey')){ give('doorKey'); say('You lift out a heavy iron key. The door key, surely.'); blip(880,.15); }
+      else say('The bucket is empty now.');
       break;
     case 'fusebox':
       if(S.powerOn) say('The fuse sits snug. Somewhere above, lamps hum.');
