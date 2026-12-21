@@ -142,16 +142,16 @@ function drawShelfWall(){
     txt('\u2248 the low tide \u2248', 785, 142, 15, '#bcd6e8');
     drawBarrelShape(728,205,34,52,'7'); drawBarrelShape(782,218,26,39,'2'); drawBarrelShape(830,212,30,45,'5');
   } else txt('(too dark to see)', 785, 192, 14, '#7d8698');
-  rrect(690,320,190,120,10,'#3c414e'); ctx.strokeStyle='#191c22'; ctx.lineWidth=4; ctx.strokeRect(690,320,190,120);
-  circ(730,380,17,'#22262f'); circ(730,380,6,'#6a7284');
-  // keypad digits drawn on the safe door (spots pad1..pad6, padX overlap these)
-  const digs=['1','2','3','4','5','6'];
-  digs.forEach((d,i)=>{ const px = 792 + (i%3)*28, py = 348 + Math.floor(i/3)*30;
+  rrect(690,310,190,140,10,'#3c414e'); ctx.strokeStyle='#191c22'; ctx.lineWidth=4; ctx.strokeRect(690,310,190,140);
+  circ(726,404,17,'#22262f'); circ(726,404,6,'#6a7284');
+  // keypad: full 1-9 grid on the safe door (spots pad1..pad9, padX overlap these)
+  const digs=['1','2','3','4','5','6','7','8','9'];
+  digs.forEach((d,i)=>{ const px = 788 + (i%3)*28, py = 326 + Math.floor(i/3)*28;
     rrect(px,py,24,24,4,'#22262f'); txt(d, px+12, py+17, 14, '#ffe9a8'); });
-  txt('CLR', 806, 428, 12, '#9aa3b8');
-  if(S.safeOpen){ rect(706,336,120,88,'#14161c'); if(!has('crank')){ circ(760,382,15,'#c9a227'); txt('crank!', 760, 350, 14, '#ffe9a8'); } }
-  else { txt(S.code.padEnd(3,'\u00B7'), 730, 350, 20, '#ffe9a8'); }
-  txt('a steel safe', 785, 466, 15, '#b9ac8d');
+  txt('CLR', 830, 430, 12, '#9aa3b8');
+  if(S.safeOpen){ rect(700,326,80,88,'#14161c'); if(!has('crank')){ circ(740,382,15,'#c9a227'); txt('crank!', 740, 350, 14, '#ffe9a8'); } }
+  else { txt(S.code.padEnd(3,'\u00B7'), 726, 356, 20, '#ffe9a8'); }
+  txt('a steel safe', 785, 472, 15, '#b9ac8d');
 }
 function drawWinch(){
   rect(330,330,300,100,'#4c4c55'); rect(318,318,324,16,'#5d5d66');
@@ -189,11 +189,12 @@ function drawFuseWall(){
 /* ---------- hotspots per view ---------- */
 const SPOTS = {
   door:  [ [380,90,200,340,'door'], [220,420,220,70,'rug'] ],
-  shelf: [ [90,150,190,230,'cabinet'], [690,110,190,150,'painting'], [690,320,190,120,'safe'],
-           [792,348,24,24,'pad1'],[820,348,24,24,'pad2'],[848,348,24,24,'pad3'],
-           [792,378,24,24,'pad4'],[820,378,24,24,'pad5'],[848,378,24,24,'pad6'],
-           [792,410,80,24,'padX'] ],
-  winch: [ [300,140,360,300,'winch'], [452,290,56,50,'bucket'] ],
+  shelf: [ [90,150,190,230,'cabinet'], [690,110,190,150,'painting'],
+           [788,326,24,24,'pad1'],[816,326,24,24,'pad2'],[844,326,24,24,'pad3'],
+           [788,354,24,24,'pad4'],[816,354,24,24,'pad5'],[844,354,24,24,'pad6'],
+           [788,382,24,24,'pad7'],[816,382,24,24,'pad8'],[844,382,24,24,'pad9'],
+           [788,416,84,24,'padX'], [690,310,190,140,'safe'] ],
+  winch: [ [440,180,80,180,'bucket'], [300,140,360,300,'winch'] ],
   fuse:  [ [600,140,170,210,'fusebox'], [600,420,170,64,'vent'], [80,290,420,150,'barrels'] ]
 };
 const ORDER = ['door','shelf','winch','fuse'];
