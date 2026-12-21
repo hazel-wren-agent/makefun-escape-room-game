@@ -1,19 +1,357 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Block Dodger</title>
+<title>Tidebound Cellar — an escape room</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #11141b; }
-  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
-  /* Read aloud, never shown: the status line screen readers announce. */
-  #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  html,body{margin:0;padding:0;background:#10131a;color:#e8e2d0;font-family:Georgia,'Times New Roman',serif;}
+  #wrap{max-width:960px;margin:0 auto;padding:10px 8px 18px;}
+  h1{font-size:19px;margin:2px 0 8px;letter-spacing:.14em;text-align:center;color:#d9b96a;font-weight:normal;}
+  #stage{position:relative;width:960px;max-width:100%;margin:0 auto;}
+  canvas{display:block;width:100%;height:auto;background:#1a1d24;border:2px solid #3a3f4d;border-radius:6px;cursor:pointer;}
+  #msg{min-height:44px;margin:10px auto 6px;max-width:920px;background:#181c26;border:1px solid #333947;border-radius:6px;
+       padding:8px 14px;font-size:16px;line-height:1.45;color:#efe8d2;}
+  #inv{display:flex;gap:8px;justify-content:center;min-height:56px;flex-wrap:wrap;}
+  .slot{width:118px;height:52px;border:1px solid #454b5e;border-radius:6px;background:#141824;color:#cfc7ab;
+        font-size:13px;display:flex;align-items:center;justify-content:center;text-align:center;padding:2px 6px;cursor:pointer;}
+  .slot.sel{border-color:#d9b96a;background:#2a2416;color:#ffe9a8;box-shadow:0 0 8px #d9b96a66;}
+  .slot.empty{opacity:.35;cursor:default;}
+  #bar{display:flex;justify-content:space-between;max-width:920px;margin:8px auto 0;font-size:14px;color:#9aa3b8;}
+  button{background:#2b3040;color:#e8e2d0;border:1px solid #4a5169;border-radius:6px;padding:6px 14px;font-size:14px;cursor:pointer;font-family:inherit;}
+  button:hover{background:#39415a;}
 </style>
 </head>
 <body>
-<canvas id="game" aria-label="Block Dodger: move the paddle left and right to dodge falling blocks and catch coins"></canvas>
-<p id="status" role="status" aria-live="polite"></p>
-<script type="module" src="./src/main.js"></script>
+<div id="wrap">
+  <h1>— TIDEBOUND CELLAR —</h1>
+  <div id="stage"><canvas id="cv" width="960" height="540"></canvas></div>
+  <div id="msg">…</div>
+  <div id="inv"></div>
+  <div id="bar"><span id="clock">Time 00:00 · Moves 0</span>
+    <span><button id="hintBtn">Hint</button> <button id="resetBtn">Restart</button></span></div>
+</div>
+<script>
+'use strict';
+/* Tidebound Cellar — a one-room escape. Four walls, one locked door, and the
+   tide coming in. Everything is drawn with canvas paths; no assets, no net. */
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const W = 960, H = 540;
+const params = new URLSearchParams(location.search);
+const shotMode = params.get('shot') || '';
+
+/* ---------- state ---------- */
+const S = {
+  view: 'door',            // door | shelf | winch | fuse
+  started: false, won: false, t0: 0, elapsed: 0, moves: 0,
+  inv: [], sel: null,
+  rugMoved: false, cabinetOpen: false, noteRead: false,
+  ventOpen: false, powerOn: false, safeOpen: false, code: '',
+  crankOn: false, bucketUp: false, doorOpen: false,
+  msg: 'You wake on the cold floor of a smuggler\u2019s cellar. Water ticks somewhere in the dark. One door. Find a way out before the tide does.',
+  hintStep: 0
+};
+const ITEMS = {
+  brassKey:    { name: 'Brass key',     icon: '\u{1F511}' },
+  screwdriver: { name: 'Screwdriver',  icon: '\u{1FA9B}' },
+  fuse:        { name: 'Fuse',         icon: '\u{1F50C}' },
+  crank:       { name: 'Crank handle', icon: '\u{1F504}' },
+  doorKey:     { name: 'Iron door key',icon: '\u{1F5DD}\uFE0F' }
+};
+function give(id){ if(!S.inv.includes(id)) S.inv.push(id); }
+function has(id){ return S.inv.includes(id); }
+function say(t){ S.msg = t; }
+function bump(){ S.moves++; if(!S.started){ S.started = true; S.t0 = Date.now(); } }
+
+/* ---------- tiny audio (clicks only, fully optional) ---------- */
+let AC = null;
+function blip(f, d){ try{ AC = AC || new (window.AudioContext||window.webkitAudioContext)();
+  const o = AC.createOscillator(), g = AC.createGain(); o.frequency.value = f; o.type='triangle';
+  g.gain.setValueAtTime(.06, AC.currentTime); g.gain.exponentialRampToValueAtTime(.001, AC.currentTime + d);
+  o.connect(g); g.connect(AC.destination); o.start(); o.stop(AC.currentTime + d); }catch(e){} }
+
+/* ---------- drawing helpers ---------- */
+function rect(x,y,w,h,c){ ctx.fillStyle=c; ctx.fillRect(x,y,w,h); }
+function rrect(x,y,w,h,r,c){ ctx.fillStyle=c; ctx.beginPath(); ctx.roundRect(x,y,w,h,r); ctx.fill(); }
+function line(x1,y1,x2,y2,c,w){ ctx.strokeStyle=c; ctx.lineWidth=w||2; ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke(); }
+function circ(x,y,r,c){ ctx.fillStyle=c; ctx.beginPath(); ctx.arc(x,y,r,0,7); ctx.fill(); }
+function txt(t,x,y,size,c,align){ ctx.fillStyle=c; ctx.font = size+'px Georgia,serif'; ctx.textAlign = align||'center'; ctx.fillText(t,x,y); }
+function wood(x,y,w,h,base){ rect(x,y,w,h,base); ctx.strokeStyle='rgba(0,0,0,.25)'; ctx.lineWidth=1;
+  for(let i=1;i<4;i++){ ctx.beginPath(); ctx.moveTo(x, y+h*i/4); ctx.lineTo(x+w, y+h*i/4); ctx.stroke(); } }
+
+function drawRoomBase(tone){
+  rect(0,0,W,H, tone);
+  rect(0,H-110,W,110,'#2b2118');
+  ctx.fillStyle='rgba(0,0,0,.18)';
+  for(let i=0;i<7;i++) ctx.fillRect(0, 60+i*52, W, 3);
+  for(let i=0;i<5;i++) ctx.fillRect(90+i*190, 0, 3, H-110);
+  const g = ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'rgba(0,0,0,.35)'); g.addColorStop(.5,'rgba(0,0,0,0)'); g.addColorStop(1,'rgba(0,0,0,.45)');
+  rect(0,0,W,H,g);
+  if(!S.powerOn){ rect(0,0,W,H,'rgba(4,6,16,.38)'); }
+}
+function drawNavArrows(){
+  txt('\u25C0', 34, 285, 40, '#d9b96a'); txt('\u25B6', W-34, 285, 40, '#d9b96a');
+  const names = { door:'The Door', shelf:'Shelves & Safe', winch:'The Old Winch', fuse:'Fuse Box & Barrels' };
+  txt(names[S.view], W/2, 36, 22, '#cbbd8f');
+}
+
+/* ---------- props ---------- */
+function drawDoor(){
+  wood(380,90,200,340,'#4a3220');
+  ctx.strokeStyle='#241708'; ctx.lineWidth=6; ctx.strokeRect(380,90,200,340);
+  line(392,190,568,190,'#241708',4); line(392,320,568,320,'#241708',4);
+  rect(372,150,216,16,'#5d5d66'); rect(372,368,216,16,'#5d5d66');
+  circ(545,268,13,'#c9a227'); circ(545,268,5,'#3a2c07');
+  if(S.doorOpen){ rect(596,120,120,310,'#0c0f16'); txt('\u2600', 656, 260, 44, '#ffd873'); }
+  const pw = 120 + Math.min(160, S.elapsed/1000);
+  ctx.fillStyle='rgba(70,120,160,.35)'; ctx.beginPath(); ctx.ellipse(480,492,pw,13,0,0,7); ctx.fill();
+}
+function drawRug(){
+  const x = S.rugMoved ? 640 : 330, y = 452;
+  ctx.save(); ctx.translate(x,y); ctx.rotate(S.rugMoved? .35 : 0);
+  rrect(-110,-26,220,52,8,'#6e2434'); rrect(-96,-18,192,36,6,'#8c3548'); rrect(-70,-10,140,20,4,'#c9a227');
+  ctx.restore();
+  if(!S.rugMoved) txt('a woven rug', 330, 428, 15, '#b9ac8d');
+  else if(!has('brassKey') && !S.cabinetOpen) { circ(330,452,10,'#d9b96a'); txt('something glints', 330, 428, 15, '#ffe9a8'); }
+}
+function drawCabinet(){
+  wood(90,150,190,230,'#54401f'); ctx.strokeStyle='#2c1e0c'; ctx.lineWidth=5; ctx.strokeRect(90,150,190,230);
+  line(185,150,185,380,'#2c1e0c',4);
+  circ(168,268,7,'#c9a227'); circ(202,268,7,'#c9a227');
+  if(S.cabinetOpen){
+    rect(100,160,170,90,'#17110a'); rect(100,262,170,108,'#17110a');
+    if(!has('screwdriver')){ line(140,330,215,318,'#b8452e',7); line(208,320,228,314,'#888',5); }
+    rrect(120,182,130,52,3,'#d8cdb0'); txt('TIDE NOTE', 185, 202, 13, '#4a3b1e');
+    txt('inside: shelves', 185, 140, 15, '#b9ac8d');
+  } else txt('a locked cabinet', 185, 140, 15, '#b9ac8d');
+}
+function drawBarrelShape(cx,by,w,h,label){
+  ctx.fillStyle='#6b4a26'; ctx.beginPath(); ctx.ellipse(cx,by-h/2,w/2,h/2,0,0,7); ctx.fill();
+  rect(cx-w/2, by-h/2, w, 3, '#3a2a12'); rect(cx-w/2, by-3, w, 3, '#3a2a12');
+  txt(label, cx, by-h/2+6, 16, '#ffe9a8');
+}
+function drawShelfWall(){
+  wood(330,120,300,16,'#54401f'); wood(330,220,300,16,'#54401f');
+  const cols=['#3f6d4e','#71563a','#44557a','#6d3a4e'];
+  for(let i=0;i<5;i++){ rrect(348+i*56, 78, 30, 42, 5, cols[i%4]); rect(356+i*56,68,14,12,cols[(i+1)%4]); }
+  for(let i=0;i<4;i++){ rrect(352+i*66, 182, 40, 38, 6, '#7a6a4a'); circ(372+i*66,201,9,'#54401f'); }
+  ctx.strokeStyle='#8c6d2f'; ctx.lineWidth=8; ctx.strokeRect(690,110,190,150);
+  rect(698,118,174,134, S.powerOn ? '#274b63' : '#20242e');
+  if(S.powerOn){
+    txt('\u2248 the low tide \u2248', 785, 142, 15, '#bcd6e8');
+    drawBarrelShape(728,205,34,52,'7'); drawBarrelShape(782,218,26,39,'2'); drawBarrelShape(830,212,30,45,'5');
+  } else txt('(too dark to see)', 785, 192, 14, '#7d8698');
+  rrect(690,320,190,120,10,'#3c414e'); ctx.strokeStyle='#191c22'; ctx.lineWidth=4; ctx.strokeRect(690,320,190,120);
+  circ(730,380,17,'#22262f'); circ(730,380,6,'#6a7284');
+  // keypad digits drawn on the safe door (spots pad1..pad6, padX overlap these)
+  const digs=['1','2','3','4','5','6'];
+  digs.forEach((d,i)=>{ const px = 792 + (i%3)*28, py = 348 + Math.floor(i/3)*30;
+    rrect(px,py,24,24,4,'#22262f'); txt(d, px+12, py+17, 14, '#ffe9a8'); });
+  txt('CLR', 806, 428, 12, '#9aa3b8');
+  if(S.safeOpen){ rect(706,336,120,88,'#14161c'); if(!has('crank')){ circ(760,382,15,'#c9a227'); txt('crank!', 760, 350, 14, '#ffe9a8'); } }
+  else { txt(S.code.padEnd(3,'\u00B7'), 730, 350, 20, '#ffe9a8'); }
+  txt('a steel safe', 785, 466, 15, '#b9ac8d');
+}
+function drawWinch(){
+  rect(330,330,300,100,'#4c4c55'); rect(318,318,324,16,'#5d5d66');
+  rect(300,318,20,112,'#3a3a42'); rect(640,318,20,112,'#3a3a42');
+  wood(300,150,360,22,'#54401f'); rect(452,120,16,40,'#54401f'); rect(492,120,16,40,'#54401f');
+  circ(480,161,26,'#6b4a26'); ctx.strokeStyle='#2c1e0c'; ctx.lineWidth=3; ctx.beginPath(); ctx.arc(480,161,26,0,7); ctx.stroke();
+  const top = S.bucketUp ? 196 : 300;
+  line(480,161,480,top,'#cbbd8f',3);
+  rrect(452,top,56,40,4,'#7a5a30'); rect(452,top,56,7,'#4c3818');
+  if(S.bucketUp && !has('doorKey')){ circ(480,top+16,9,'#d9d9e2'); txt('a key in the bucket!', 480, 250, 16, '#ffe9a8'); }
+  if(!S.crankOn) txt('the winch has no handle', 480, 470, 15, '#b9ac8d');
+  else if(!S.bucketUp) txt('the winch is ready — turn it', 480, 470, 15, '#ffe9a8');
+  txt('a capped well', 480, 300, 15, '#b9ac8d');
+}
+function drawBarrelBig(cx,by,w,h,label){
+  ctx.fillStyle='#6b4a26'; ctx.beginPath(); ctx.ellipse(cx,by-h,w/2,h,0,0,7); ctx.fill();
+  rect(cx-w/2, by-h-14, w, 5, '#3a2a12'); rect(cx-w/2, by-26, w, 5, '#3a2a12');
+  circ(cx, by-h/2-6, 17, '#54380f'); txt(label, cx, by-h/2, 22, '#ffe9a8');
+}
+function drawFuseWall(){
+  drawBarrelBig(150,430,86,120,'7'); drawBarrelBig(268,430,64,88,'2'); drawBarrelBig(372,430,74,104,'5');
+  txt('barrels, painted long ago', 268, 300, 15, '#b9ac8d');
+  rrect(600,140,170,210,8,'#4a4436'); ctx.strokeStyle='#22201a'; ctx.lineWidth=4; ctx.strokeRect(600,140,170,210);
+  rect(616,156,138,60, S.powerOn ? '#7fae5a' : '#5a2e2e');
+  txt(S.powerOn ? 'POWER ON' : 'NO POWER', 685, 194, 17, '#10131a');
+  circ(640,268,13, S.powerOn ? '#22262f' : '#8c2f2f');
+  circ(712,268,13,'#22262f'); txt('fuse slot', 685, 306, 13, '#9aa3b8');
+  txt(S.powerOn ? 'the lamps hum' : 'a dead fuse box', 685, 382, 15, '#b9ac8d');
+  rrect(600,420,170,64,6,'#3c414e');
+  for(let i=0;i<4;i++) line(616, 436+i*13, 754, 436+i*13, '#191c22', 5);
+  if(S.ventOpen){ rect(606,426,158,52,'#0c0e13'); if(!has('fuse')){ rrect(668,438,34,26,4,'#c9a227'); txt('fuse!', 685, 430, 13, '#ffe9a8'); } }
+  txt('a vent grille', 685, 512, 14, '#b9ac8d');
+}
+
+/* ---------- hotspots per view ---------- */
+const SPOTS = {
+  door:  [ [380,90,200,340,'door'], [220,420,220,70,'rug'] ],
+  shelf: [ [90,150,190,230,'cabinet'], [690,110,190,150,'painting'], [690,320,190,120,'safe'],
+           [792,348,24,24,'pad1'],[820,348,24,24,'pad2'],[848,348,24,24,'pad3'],
+           [792,378,24,24,'pad4'],[820,378,24,24,'pad5'],[848,378,24,24,'pad6'],
+           [792,410,80,24,'padX'] ],
+  winch: [ [300,140,360,300,'winch'], [452,290,56,50,'bucket'] ],
+  fuse:  [ [600,140,170,210,'fusebox'], [600,420,170,64,'vent'], [80,290,420,150,'barrels'] ]
+};
+const ORDER = ['door','shelf','winch','fuse'];
+let hover = null;
+
+function act(id){
+  if(S.won) return;
+  if(id.startsWith('pad') && id.length===4 && /\d/.test(id[3])){
+    bump();
+    if(S.safeOpen){ say('The safe already stands open.'); render(); return; }
+    S.code += id[3]; blip(700 + (+id[3])*40, .07);
+    if(S.code.length === 3){
+      if(S.code === '257'){ S.safeOpen = true; say('CLUNK. The safe swings open! Inside lies a crank handle.'); blip(1040,.25); }
+      else { say('The safe buzzes rudely. Wrong code. (Hint: smallest barrel first.)'); S.code=''; }
+    } else say('Keypad: ' + S.code.padEnd(3,'\u00B7'));
+    render(); return;
+  }
+  bump(); blip(520,.06);
+  const sel = S.sel;
+  switch(id){
+    case 'rug':
+      if(!S.rugMoved){ S.rugMoved = true; say('You drag the rug aside. Underneath: a small brass key, green with age.'); }
+      else if(!has('brassKey') && !S.cabinetOpen){ give('brassKey'); say('You take the brass key.'); blip(880,.12); }
+      else say('Damp stone under the rug. Nothing else.');
+      break;
+    case 'cabinet':
+      if(!S.cabinetOpen){
+        if(sel === 'brassKey'){ S.cabinetOpen = true; say('The brass key turns with a squeak. Inside: a screwdriver, and a tide note pinned to the door. Click the cabinet again to read it.'); }
+        else say('Locked tight. A small brass lock, green with age.');
+      } else if(!S.noteRead){ S.noteRead = true;
+        say('The tide note reads: \u201CWhen the lamps burn, look at the painting. Feed the safe the barrels from smallest to tallest.\u201D');
+      } else if(!has('screwdriver')){ give('screwdriver'); say('You take the screwdriver.'); blip(880,.12); }
+      else say('Empty shelves, a smell of lamp oil.');
+      break;
+    case 'painting':
+      say(S.powerOn ? 'The painting shows three barrels on a beach: a tall one marked 7, a small one marked 2, a mid one marked 5.'
+                     : 'A painting, lost in the gloom. You need light to see it.');
+      break;
+    case 'safe':
+      if(S.safeOpen){ if(!has('crank')){ give('crank'); say('You take the crank handle from the safe.'); blip(880,.12); } else say('The safe is empty.'); }
+      else say('A steel safe with a 3-digit keypad. Use the little numbered keys on its door.');
+      break;
+    case 'padX': S.code=''; say('Keypad cleared.'); break;
+    case 'winch':
+      if(!S.crankOn){
+        if(sel === 'crank'){ S.crankOn = true; say('The crank handle slots onto the winch shaft. It fits perfectly. Click the winch again to wind it.'); }
+        else say('The winch drum is bare — its crank handle is missing.');
+      } else if(!S.bucketUp){ S.bucketUp = true; say('You wind and wind. The rope creaks… and up comes the well bucket, something bright inside it.'); blip(660,.15); }
+      else say('The bucket hangs at the top, swaying gently.');
+      break;
+    case 'bucket':
+      if(S.bucketUp && !has('doorKey')){ give('doorKey'); say('You lift out a heavy iron key. The door key, surely.'); blip(880,.15); }
+      else say(S.bucketUp ? 'The bucket is empty now.' : 'The bucket is down in the dark of the well.');
+      break;
+    case 'fusebox':
+      if(S.powerOn) say('The fuse sits snug. Somewhere above, lamps hum.');
+      else if(sel === 'fuse'){ S.powerOn = true; say('You push the fuse home. CLICK — the cellar lamps buzz awake! The whole room looks different in the light.'); blip(990,.2); }
+      else say('One fuse slot gapes empty. No fuse, no light.');
+      break;
+    case 'vent':
+      if(!S.ventOpen){
+        if(sel === 'screwdriver'){ S.ventOpen = true; say('Four screws spin out. Behind the grille, wrapped in oilcloth: a fuse! Click the vent to take it.'); }
+        else say('A vent grille, screwed down tight. Salt air breathes through it.');
+      } else if(!has('fuse')){ give('fuse'); say('You take the fuse.'); blip(880,.12); }
+      else say('Just the sea breeze now.');
+      break;
+    case 'barrels':
+      say('Three barrels stand here — painted 7 (tall), 2 (small), 5 (mid). The same three as in the painting.');
+      break;
+    case 'door':
+      if(S.doorOpen) say('Open. Freedom, and the smell of the sea.');
+      else if(sel === 'doorKey'){ S.doorOpen = true; S.won = true; S.elapsed = S.started ? Date.now()-S.t0 : 0;
+        say('The iron key turns like it was oiled yesterday. THE DOOR SWINGS OPEN — you escaped the Tidebound Cellar!'); blip(1180,.3); }
+      else say('Iron-bound oak, locked hard. The keyhole is big and old — it wants a heavy iron key.');
+      break;
+  }
+  render();
+}
+
+/* ---------- render ---------- */
+const msgEl = document.getElementById('msg'), invEl = document.getElementById('inv'), clockEl = document.getElementById('clock');
+function fmt(ms){ const s = Math.floor(ms/1000); return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0'); }
+function render(){
+  ctx.clearRect(0,0,W,H);
+  const tones = { door:'#3a3f4d', shelf:'#41454f', winch:'#383d47', fuse:'#3e434f' };
+  drawRoomBase(tones[S.view]);
+  if(S.view==='door'){ drawDoor(); drawRug(); }
+  if(S.view==='shelf'){ drawCabinet(); drawShelfWall(); }
+  if(S.view==='winch'){ drawWinch(); }
+  if(S.view==='fuse'){ drawFuseWall(); }
+  if(hover && SPOTS[S.view]){ const sp = SPOTS[S.view].find(s=>s[4]===hover); if(sp){ ctx.strokeStyle='rgba(255,233,168,.55)'; ctx.lineWidth=2; ctx.strokeRect(sp[0],sp[1],sp[2],sp[3]); } }
+  drawNavArrows();
+  if(shotMode==='start' || (!S.started && !shotMode)) drawTitle();
+  if(S.won || shotMode==='end') drawWin();
+  msgEl.textContent = S.msg;
+  invEl.innerHTML = '';
+  if(!S.inv.length){ const d=document.createElement('div'); d.className='slot empty'; d.textContent='inventory is empty'; invEl.appendChild(d); }
+  S.inv.forEach(id=>{ const d=document.createElement('div'); d.className='slot'+(S.sel===id?' sel':'');
+    d.textContent = ITEMS[id].icon+' '+ITEMS[id].name;
+    d.onclick=()=>{ S.sel = S.sel===id ? null : id; render(); }; invEl.appendChild(d); });
+  clockEl.textContent = 'Time ' + fmt(S.started && !S.won ? Date.now()-S.t0 : S.elapsed) + ' · Moves ' + S.moves +
+    (S.sel ? ' · Using: '+ITEMS[S.sel].name : ' · Click an item, then the thing to use it on');
+}
+function drawTitle(){
+  rect(0,0,W,H,'rgba(8,10,18,.72)');
+  txt('TIDEBOUND CELLAR', W/2, 190, 54, '#d9b96a');
+  txt('an escape room in one locked cellar', W/2, 232, 21, '#cfc7ab');
+  txt('Explore four walls. Chain the clues: key \u2192 tool \u2192 power \u2192 code \u2192 crank \u2192 the iron key.', W/2, 292, 18, '#9fb4c8');
+  txt('Click things to inspect them. Select an inventory item, then click where to use it.', W/2, 322, 17, '#9fb4c8');
+  txt('— click anywhere to begin —', W/2, 380, 20, '#ffe9a8');
+}
+function drawWin(){
+  rect(0,0,W,H,'rgba(10,16,10,.66)');
+  txt('\u2600  YOU ESCAPED  \u2600', W/2, 200, 50, '#ffd873');
+  txt('The tide is still rising behind you, but the cliff path is dry.', W/2, 252, 20, '#e8e2d0');
+  txt('Time ' + fmt(S.elapsed || 754000) + ' · Moves ' + (S.moves || 23), W/2, 300, 22, '#ffe9a8');
+  txt('Thanks for playing Tidebound Cellar.', W/2, 344, 17, '#cfc7ab');
+}
+
+/* ---------- input ---------- */
+cv.addEventListener('click', e=>{
+  const r = cv.getBoundingClientRect(), x = (e.clientX-r.left)*W/r.width, y = (e.clientY-r.top)*H/r.height;
+  if((shotMode==='start') || (!S.started && !S.won && !shotMode)){ S.started=true; S.t0=Date.now(); say('Four walls. One door. Start looking.'); render(); return; }
+  if(S.won){ return; }
+  if(x < 64){ const i = ORDER.indexOf(S.view); S.view = ORDER[(i+3)%4]; bump(); say('You turn left. A new wall of the cellar.'); render(); return; }
+  if(x > W-64){ const i = ORDER.indexOf(S.view); S.view = ORDER[(i+1)%4]; bump(); say('You turn right. A new wall of the cellar.'); render(); return; }
+  const sp = (SPOTS[S.view]||[]).find(s=> x>=s[0] && x<=s[0]+s[2] && y>=s[1] && y<=s[1]+s[3]);
+  if(sp) act(sp[4]); else { bump(); say('Nothing there but damp stone.'); render(); }
+});
+cv.addEventListener('mousemove', e=>{
+  const r = cv.getBoundingClientRect(), x = (e.clientX-r.left)*W/r.width, y = (e.clientY-r.top)*H/r.height;
+  const sp = (SPOTS[S.view]||[]).find(s=> x>=s[0] && x<=s[0]+s[2] && y>=s[1] && y<=s[1]+s[3]);
+  const nh = sp ? sp[4] : null; if(nh !== hover){ hover = nh; render(); }
+});
+document.getElementById('resetBtn').onclick = ()=> location.reload();
+const HINTS = [
+  'Hint 1: Something in this room is not flat against the floor. Check the rug on the door wall.',
+  'Hint 2: The cabinet wants the brass key. Its note tells you the order of the whole escape.',
+  'Hint 3: Screwed-down things open with a screwdriver. Look low on the fuse-box wall.',
+  'Hint 4: No light, no painting. The fuse box is on the same wall as the vent.',
+  'Hint 5: With the lamps on, read the painting, then feed the safe the barrels smallest \u2192 tallest.',
+  'Hint 6: A winch without a handle is furniture. The safe was keeping one.',
+  'Hint 7: Wind the bucket all the way up. The last key is not on the door wall at all.'
+];
+document.getElementById('hintBtn').onclick = ()=>{ say(HINTS[Math.min(S.hintStep++, HINTS.length-1)]); render(); };
+
+/* ---------- screenshot staging (?shot=...) ---------- */
+if(shotMode==='play'){
+  S.started = true; S.t0 = Date.now()-187000; S.moves = 11;
+  S.rugMoved = true; S.cabinetOpen = true; S.noteRead = true; S.ventOpen = true; S.powerOn = true;
+  give('brassKey'); give('screwdriver'); give('fuse'); S.sel = 'fuse'; S.view = 'shelf';
+  say('The lamps are on! The painting shows three barrels: 7 tall, 2 small, 5 mid. The note said: smallest to tallest…');
+}
+if(shotMode==='end'){ S.won = true; S.doorOpen = true; S.elapsed = 754000; S.moves = 23; S.view='door';
+  give('brassKey'); give('screwdriver'); give('fuse'); give('crank'); give('doorKey');
+  say('The iron key turns like it was oiled yesterday. THE DOOR SWINGS OPEN — you escaped the Tidebound Cellar!'); }
+setInterval(()=>{ if(S.started && !S.won) render(); }, 1000);
+render();
+</script>
 </body>
 </html>
